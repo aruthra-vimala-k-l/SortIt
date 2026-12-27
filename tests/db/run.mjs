@@ -7,6 +7,7 @@ const db = new PGlite();
 const here = new URL('.', import.meta.url);
 await db.exec(readFileSync(new URL('base.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261227_real_payments_pharmacies_delivery.sql', here), 'utf8'));
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261228_pharmacy_licence_renewal.sql', here), 'utf8'));
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; console.log('PASS', name); } catch (e) { fail++; console.log('FAIL', name, '\n   ', String(e.message).split("\n").slice(0,6).join(" | ")); } };
@@ -68,6 +69,14 @@ await t('customer sees only their own requests; anon and others see none', async
   assert.equal((await as('authenticated', CUST_A, "select id from mediship_requests where id='reqA1'")).rows.length, 1);
   assert.equal((await as('authenticated', CUST_B, "select id from mediship_requests where id='reqA1'")).rows.length, 0);
   assert.equal((await as('anon', null, 'select id from mediship_requests')).rows.length, 0);
+});
+await t('lapsed-licence pharmacy can renew (back to pending); live or suspended ones cannot edit themselves', async () => {
+  const st = async (u) => (await sys('select status from mediship_pharmacies where user_id=$1', [u])).rows[0].status;
+  assert.equal((await as('authenticated', PH_NEAR, "update mediship_pharmacies set city='X' where user_id=$1 returning 1", [PH_NEAR])).rows.length, 0, 'in-date approved pharmacy is not editable');
+  assert.equal((await as('authenticated', PH_EXP, "update mediship_pharmacies set licence_valid_until='2031-01-01', status='pending' where user_id=$1 returning 1", [PH_EXP])).rows.length, 1);
+  assert.equal(await st(PH_EXP), 'pending');
+  await fails(as('authenticated', PH_EXP, "update mediship_pharmacies set status='approved' where user_id=$1", [PH_EXP]));
+  await sys("update mediship_pharmacies set status='approved', licence_valid_until='2000-01-01' where user_id=$1", [PH_EXP]);   // put it back for later checks
 });
 await t('a pharmacy cannot read the requests table directly', async () => {
   assert.equal((await as('authenticated', PH_NEAR, 'select id from mediship_requests')).rows.length, 0);
