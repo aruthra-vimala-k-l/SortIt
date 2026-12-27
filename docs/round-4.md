@@ -20,6 +20,12 @@ Builds on round 3 (docs/round-3.md). Everything below ran on a computer in a san
 8. **Choosing a pharmacy twice.** Tapping a second, different pharmacy after one was already chosen looked like success but the order stayed with the first. It now returns nothing for the different pharmacy, and a double tap on the same pharmacy is harmless.
 9. **"Repeat every month" twice** (double tap) made two reminder plans for the same medicines. Now one.
 
+## Added after the Codex review of PR 5
+- The server now also merges a typed-in row and a catalogue row for the same medicine (by name, ignoring case and spacing), not just by id.
+- Requests already open when the migration runs get their key first (backfill), so the duplicate rule covers them too. Tested by running the migration over an existing open row.
+- The 3-request cap takes a per-customer lock, so two simultaneous sends are checked one after the other. The lock is in the SQL but a true race was not run (PGlite runs one statement at a time).
+- A prescription photo reference must point to a file that is really in the rx-images bucket.
+
 ## Checked and already fine
 Same pharmacy answering twice is one offer (the later hold time wins); a payment link asked for twice is one payment; a second link or event for an already-paid order is flagged for refund and does not confirm twice; collecting twice does nothing the second time; two different customers asking for the same medicine at once both work; customers cannot see or cancel each other's requests; history is untouched.
 

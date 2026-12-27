@@ -50,6 +50,7 @@ for (const u of USERS) {
   }
 }
 const [A, B, C] = USERS;
+const rxFor = async (u, id) => { await sys("insert into storage.objects (bucket_id, name) values ('rx-images', $1)", [`${u}/${id}.jpg`]); return `storage:${u}/${id}.jpg`; };
 const live = async (u, st = 'open') => (await sys("select id from mediship_requests where customer_ref=$1 and status=$2", [u, st])).rows.length;
 
 await t('simulated database: 12 customers, a few months of history, everyone sees only their own', async () => {
@@ -143,6 +144,24 @@ await t('collect twice and review twice do not change the order a second time', 
 });
 
 // ---- malformed requests -----------------------------------------------------------------------------------
+await t('a typed-in row and a catalogue row for the same medicine (case and spacing aside) are merged on the server; the catalogue row wins', async () => {
+  await insertReq(USERS[9], 'nm1', [{ id: 'custom-abc', name: '  pantoprazole  40mg ', pack: 'x', unit: 'item', mrp: 0, qty: 2, custom: true }, { id: 'pan40', name: 'Pantoprazole 40mg', pack: 'Strip', unit: 'strip', mrp: 0, qty: 3, rx: true }], { rxImage: await rxFor(USERS[9], 'nm1') });
+  const it = (await sys("select items from mediship_requests where id='nm1'")).rows[0].items;
+  assert.equal(it.length, 1); assert.equal(it[0].id, 'pan40'); assert.equal(it[0].qty, 5); assert.equal(it[0].rx, true); assert.ok(!it[0].custom);
+  await sys("update mediship_requests set status='cancelled' where id='nm1'");
+});
+await t('the cap and the duplicate check survive the migration running over rows that were already open (backfill)', async () => {
+  const db2 = new PGlite();
+  await db2.exec(readFileSync(new URL('base.sql', here), 'utf8'));
+  for (const f of ['20261227_real_payments_pharmacies_delivery.sql', '20261228_pharmacy_licence_renewal.sql', '20261228_round3_security.sql']) await db2.exec(mig(f));
+  const U = uid(900); await db2.query('insert into auth.users (id) values ($1)', [U]);
+  const items = JSON.stringify([item('para', 2)]);
+  await db2.query(`insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng) values ('old1',$1::jsonb,'x',0, now()+interval '3 min', $2, 13, 80)`, [items, U]);
+  await db2.exec(mig('20261229_round4_duplicates.sql'));
+  assert.ok((await db2.query("select items_key from mediship_requests where id='old1'")).rows[0].items_key, 'existing open row got a key');
+  await db2.exec(`set role authenticated; select set_config('request.jwt.claim.sub','${U}',false);`);
+  await assert.rejects(db2.query(`insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng) values ('new1',$1::jsonb,'x',0, now()+interval '3 min', $2, 13, 80)`, [items, U]), /unique|duplicate/);
+});
 await t('an empty request is refused', async () => { await fails(insertReq(USERS[9], 'emp', []), /no medicines/); });
 await t('quantities must be whole numbers from 1 to 20 (0, negative, 21, 2.5, text and 1e9 are refused)', async () => {
   for (const q of [0, -3, 21, 2.5, 'abc', 1e9, null]) await fails(insertReq(USERS[9], 'q' + String(q), [{ ...item('para'), qty: q }]), /quantity/);
@@ -160,6 +179,8 @@ await t('an item with no id, a non-object item and a 51-item list are refused', 
 await t('a prescription-only item without a photo is refused; with a photo it goes through', async () => {
   const rxItem = { id: 'pan40', name: 'Pantoprazole 40 mg', pack: 'Strip', unit: 'strip', mrp: 120, qty: 1, rx: true };
   await fails(insertReq(USERS[10], 'rx0', [rxItem]), /prescription/);
+  await fails(insertReq(USERS[10], 'rx1', [rxItem], { rxImage: `storage:${USERS[10]}/rx1.jpg` }), /not uploaded/);   // a reference to a file that does not exist
+  await sys("insert into storage.objects (bucket_id, name) values ('rx-images', $1)", [`${USERS[10]}/rx1.jpg`]);
   await insertReq(USERS[10], 'rx1', [rxItem], { rxImage: `storage:${USERS[10]}/rx1.jpg` });
   assert.equal((await sys("select has_rx from mediship_requests where id='rx1'")).rows[0].has_rx, true);
 });

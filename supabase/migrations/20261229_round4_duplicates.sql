@@ -23,13 +23,19 @@ begin
     e := jsonb_set(jsonb_set(e, '{mrp}', to_jsonb(m)), '{name}', to_jsonb(left(coalesce(nullif(btrim(e->>'name'), ''), iid), 80)));
     hit := null;
     for i in 0 .. jsonb_array_length(result) - 1 loop
-      if result->i->>'id' = iid then hit := i; exit; end if;
+      -- the same medicine is the same id, or the same name once case and spacing are ignored (typed-in vs catalogue row)
+      if result->i->>'id' = iid or lower(regexp_replace(btrim(result->i->>'name'), '\s+', ' ', 'g')) = lower(regexp_replace(btrim(e->>'name'), '\s+', ' ', 'g')) then hit := i; exit; end if;
     end loop;
     if hit is null then
       result := result || jsonb_build_array(e);
     else
-      result := jsonb_set(result, array[hit::text, 'qty'], to_jsonb(least(20, (result->hit->>'qty')::int + q::int)));
-      if (e->>'rx') = 'true' then result := jsonb_set(result, array[hit::text, 'rx'], 'true'::jsonb); end if;
+      q := least(20, (result->hit->>'qty')::int + q::int);
+      if (result->hit->>'custom') = 'true' and coalesce(e->>'custom', 'false') <> 'true' then
+        -- keep the catalogue row over a typed-in one
+        result := jsonb_set(result, array[hit::text], e);
+      end if;
+      result := jsonb_set(result, array[hit::text, 'qty'], to_jsonb(q::int));
+      if (e->>'rx') = 'true' or (result->hit->>'rx') = 'true' then result := jsonb_set(result, array[hit::text, 'rx'], 'true'::jsonb); end if;
     end if;
   end loop;
   return result;
@@ -41,6 +47,10 @@ create or replace function mediship_open_count(p_ref text) returns int language 
   select count(*)::int from mediship_requests where customer_ref = p_ref and status = 'open' and p_ref = auth.uid()::text
 $$;
 
+create or replace function mediship_rx_uploaded(p_path text) returns boolean language sql stable security definer set search_path = public as $$
+  select exists (select 1 from storage.objects where bucket_id = 'rx-images' and name = p_path)
+$$;
+
 create or replace function mediship_requests_guard() returns trigger language plpgsql as $$
 begin
   if current_user in ('anon', 'authenticated') then
@@ -50,9 +60,13 @@ begin
     if jsonb_array_length(new.items) = 0 then raise exception 'the request has no medicines in it'; end if;
     new.items := mediship_normalise_items(new.items);
     new.total := coalesce((select round(sum((e->>'mrp')::numeric * (e->>'qty')::int)) from jsonb_array_elements(new.items) e), 0);
+    if new.rx_image like 'storage:%' and not mediship_flag('demo_open_access') and not mediship_rx_uploaded(substr(new.rx_image, 9)) then
+      raise exception 'the prescription photo was not uploaded; try attaching it again';
+    end if;
     if new.rx_image is null and exists (select 1 from jsonb_array_elements(new.items) e where e->>'rx' = 'true') then
       raise exception 'a prescription photo is needed for the prescription-only medicines in this request';
     end if;
+    if new.customer_ref is not null then perform pg_advisory_xact_lock(hashtext('mediship_open:' || new.customer_ref)); end if;   -- two simultaneous sends from one account are checked one after the other
     if new.customer_ref is not null and mediship_open_count(new.customer_ref) >= 3 then
       raise exception 'you already have 3 requests waiting for pharmacies; cancel one or wait for it to finish';
     end if;
@@ -70,6 +84,10 @@ begin
 end $$;
 drop trigger if exists mediship_requests_guard on mediship_requests;
 create trigger mediship_requests_guard before insert on mediship_requests for each row execute function mediship_requests_guard();
+
+-- requests that were already open when this migration runs get their key too, or the index below would let a matching new one through
+update mediship_requests set items_key = md5((select coalesce(string_agg((e->>'id') || ':' || (e->>'qty'), ',' order by e->>'id'), '') from jsonb_array_elements(items) e))
+ where items_key is null and jsonb_typeof(items) = 'array';
 
 -- one live request per customer per exact item list
 create unique index if not exists mediship_requests_open_dup_uq on mediship_requests (customer_ref, items_key) where status = 'open' and customer_ref is not null;
