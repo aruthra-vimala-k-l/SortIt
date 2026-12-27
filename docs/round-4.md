@@ -31,4 +31,4 @@ Same pharmacy answering twice is one offer (the later hold time wins); a payment
 5. All round 3 open items still stand (pharmacy address on Collect, partial stock, ordering for someone else, refunds are flags only, OTP abuse limits).
 
 ## How to run
-`npm test` (typecheck, database, functions and simulation tests, about 1 minute). Browser check: see tests/e2e/README.md. `SKIP_R4=1 node tests/db/round4.mjs` skips the new migration and shows 14 of 20 checks fail without it.
+`npm test` (typecheck, database, functions and simulation tests, about 1 minute). Browser check: see tests/e2e/README.md. `SKIP_R4=1 node tests/db/round4.mjs` skips the new migration and shows 13 of 20 checks fail without it.
