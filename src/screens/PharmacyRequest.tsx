@@ -6,12 +6,14 @@ import { LinearGradient } from '../ui';
 import { useGo } from '../nav';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { mmss, useOpenRequests } from '../state';
+import { distanceLabel, usePharmacy } from '../pharmacies';
 import { EmptyState } from '../ui';
 
 export default function PharmacyRequestScreen() {
   const go = useGo();
   const router = useRouter();
   const { id } = useLocalSearchParams<{ id?: string }>();
+  const { pharmacy } = usePharmacy();
   const { list, now } = useOpenRequests();
   const req = list.find((r) => r.id === id) ?? list[0];
   if (!req) return <EmptyState title="No open requests" body="New requests show up here the moment a customer broadcasts one." onBack={() => router.replace('/pharmacy')} />;
@@ -27,7 +29,7 @@ export default function PharmacyRequestScreen() {
 </React.Fragment>
 ))}</View>
 <View style={{"paddingTop":16,"paddingRight":16,"paddingBottom":16,"paddingLeft":16,"borderTopLeftRadius":14,"borderTopRightRadius":14,"borderBottomRightRadius":14,"borderBottomLeftRadius":14,"borderTopWidth":1,"borderTopColor":"rgb(221, 229, 221)","borderStyle":"solid","borderRightWidth":1,"borderRightColor":"rgb(221, 229, 221)","borderBottomWidth":1,"borderBottomColor":"rgb(221, 229, 221)","borderLeftWidth":1,"borderLeftColor":"rgb(221, 229, 221)","flexDirection":"column","rowGap":10,"columnGap":10,"backgroundColor":"rgb(255, 255, 255)"}}><View style={{"flexDirection":"row","justifyContent":"space-between","rowGap":12,"columnGap":12}}><Text style={{"color":"rgb(85, 97, 90)","fontFamily":"Inter_400Regular","fontSize":14}}>{"Customer distance"}</Text>
-<Text style={{"color":"rgb(18, 22, 26)","fontFamily":"Inter_700Bold","fontSize":14}}>{"1.2 km"}</Text></View>
+<Text style={{"color":"rgb(18, 22, 26)","fontFamily":"Inter_700Bold","fontSize":14}}>{distanceLabel(req, pharmacy)}</Text></View>
 <View style={{"flexDirection":"row","justifyContent":"space-between","rowGap":12,"columnGap":12}}><Text style={{"color":"rgb(85, 97, 90)","fontFamily":"Inter_400Regular","fontSize":14}}>{"Collection"}</Text>
 <Text style={{"color":"rgb(18, 22, 26)","fontFamily":"Inter_700Bold","fontSize":14}}>{"Pickup"}</Text></View>
 <View style={{"flexDirection":"row","justifyContent":"space-between","rowGap":12,"columnGap":12}}><Text style={{"color":"rgb(85, 97, 90)","fontFamily":"Inter_400Regular","fontSize":14}}>{"Prescription"}</Text>

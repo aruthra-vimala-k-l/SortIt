@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { validateForm, validDate, distanceLabel } from '../../src/pharmacyRules.ts';
 import { ACCOUNTS, PERSONAS, TEST_CUSTOMERS, decide, hasStock, chatReply, kmBetween, testPhoneList } from '../../src/sim/personas.ts';
 let pass = 0, fail = 0;
 const t = (n, f) => { try { f(); pass++; console.log('PASS', n); } catch (e) { fail++; console.log('FAIL', n, e.message.split('\n')[0]); } };
@@ -53,5 +54,22 @@ t('Kolkata never answers chat; others do; delivery question handled', () => {
 });
 t('test phone list has every account, customer and the admin with one OTP', () => {
   const l = testPhoneList().split(','); assert.equal(l.length, 15 + TEST_CUSTOMERS.length + 1); assert.ok(l.every((x) => /^91[6-9]\d{9}=\d{6}$/.test(x)));
+});
+
+const GOOD = { name: 'Test Chemist', ownerName: 'Meena', phone: '9876543210', address: '14 Second Avenue', city: 'Chennai', pincode: '600040', lat: 13.08, lng: 80.21, licenceNo: 'TN/20/2021/9001', licenceState: 'TN', licenceValidUntil: '2099-01-01', pharmacistName: 'K. Rao', pharmacistRegNo: 'TN-5521' };
+t('pharmacy form: good form passes; impossible dates, lat/lng and expired licence are refused', () => {
+  assert.equal(validateForm(GOOD, true), null);
+  assert.equal(validDate('2031-02-31'), false); assert.equal(validDate('2031-13-01'), false); assert.equal(validDate('2028-02-29'), true); assert.equal(validDate('9999-12-31'), false);
+  assert.match(validateForm({ ...GOOD, licenceValidUntil: '2099-02-30' }, true) ?? '', /expiry/);
+  assert.match(validateForm({ ...GOOD, licenceValidUntil: '2020-01-01' }, true) ?? '', /expiry/);
+  assert.match(validateForm({ ...GOOD, lat: 999 }, true) ?? '', /location/); assert.match(validateForm({ ...GOOD, lat: 0, lng: 0 }, true) ?? '', /location/);
+  assert.match(validateForm({ ...GOOD, lat: undefined }, true) ?? '', /location/);
+  assert.match(validateForm(GOOD, false) ?? '', /licence/); assert.match(validateForm({ ...GOOD, phone: '12345' }, true) ?? '', /mobile/);
+});
+t('pharmacy request distance is computed, never a fixed 1.2 km', () => {
+  assert.equal(distanceLabel(undefined, GOOD), 'Within 5 km');
+  const near = distanceLabel({ lat: 13.0418, lng: 80.2341 }, { lat: 13.0418, lng: 80.2441 });
+  assert.match(near, /^(Under 1 km|About \d\.\d km)$/); assert.notEqual(near, 'About 1.2 km');
+  assert.match(distanceLabel({ lat: 13.0418, lng: 80.2341 }, { lat: 13.0418, lng: 80.2641 }), /About 3\.\d km/);
 });
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);
