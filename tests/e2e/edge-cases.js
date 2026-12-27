@@ -41,11 +41,12 @@ require('fs').writeFileSync('rx.png', png);
   ok(await wait(p, 'Prescription', 8000) && !(await T(p)).includes('Asking pharmacies near you'), 'customer leaves Radar after Rx reject');
   console.log('after reject:', (await T(p)).slice(0,300));
   // --- back from Radar cancels the request
+  await p.evaluate(() => { Object.keys(localStorage).filter((k) => k.startsWith('sortit.session.')).forEach((k) => localStorage.removeItem(k)); }); // the cart now survives reloads, so start this scenario clean
   await p.goto(BASE + '/search?q=electral'); await p.waitForTimeout(2500);
   await p.getByText('Add', { exact: true }).first().click();
   await p.getByText(/View request/).click(); await p.waitForTimeout(800);
   await p.getByText('Send to nearby pharmacies').click(); await p.waitForTimeout(800);
-  await p.getByText('Send to nearby pharmacies').last().click();
+  { const b2 = p.getByText('Send to nearby pharmacies').last(); if (await b2.isVisible().catch(() => false)) await b2.click(); } // location is remembered now, so the step may be skipped
   ok(await wait(p, 'Live broadcast', 8000), 'otc request sent');
   await ph.goto(BASE + '/pharmacy/request'); await ph.waitForTimeout(2500);
   ok((await T(ph)).includes('Oral rehydration'), 'pharmacy sees open request');
