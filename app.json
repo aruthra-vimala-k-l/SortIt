@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Sortit",
-    "slug": "mediship",
+    "slug": "sortit",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
@@ -40,6 +40,12 @@
           "cameraPermission": "Take a photo of your prescription."
         }
       ]
-    ]
+    ],
+    "owner": "aruthra_vimala",
+    "extra": {
+      "eas": {
+        "projectId": "1e11f91e-aceb-429b-bcbb-5474199dd06e"
+      }
+    }
   }
 }
