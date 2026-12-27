@@ -45,6 +45,7 @@ export default function LocationScreen() {
       const perm = await ExpoLocation.requestForegroundPermissionsAsync();
       if (perm.status !== 'granted') return;
       const pos = await ExpoLocation.getCurrentPositionAsync({});
+      picked.current = { lat: pos.coords.latitude, lng: pos.coords.longitude }; // GPS works even when the map tiles cannot load
       setTarget({ lat: pos.coords.latitude, lng: pos.coords.longitude });
     } catch {} finally { setBusy(false); }
   };

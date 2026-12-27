@@ -11,8 +11,8 @@ type Ctx = {
   area: string; setArea(a: string): void;
   pharmacyName: string; setPharmacyName(n: string): void;
   items: Item[]; loadItems(items: Item[]): void; addItem(m: Med): void; addCustom(name: string): void; setQty(id: string, qty: number): void; remove(id: string): void; resetCart(): void;
-  reqId?: string; setReqId(id?: string): void;
-  refillId?: string; setRefillId(id?: string): void; // set while an order started from a monthly refill plan is being placed
+  reqId?: string; setReqId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  refillId?: string; setRefillId: React.Dispatch<React.SetStateAction<string | undefined>>; // set while an order started from a monthly refill plan is being placed
   rx?: string; setRx(v?: string): void; // prescription photo (base64 JPEG), optional
 };
 const C = createContext<Ctx>(null as never);
@@ -29,6 +29,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [reqId, setReqId] = useState<string | undefined>();
   const [rx, setRx] = useState<string | undefined>();
   const [refillId, setRefillId] = useState<string | undefined>();
+  // A reload (or the browser killing a background tab on a slow phone) must not lose the request being waited on,
+  // or leave the customer on a dead radar. The open request id and the cart are kept per account.
+  const ref = auth.account?.ref;
+  const restored = React.useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!ref || restored.current === ref) return;
+    restored.current = undefined;
+    let alive = true;
+    AsyncStorage.getItem('sortit.session.' + ref).then((raw) => {
+      if (!alive) return;
+      try {
+        const j = raw ? JSON.parse(raw) as { reqId?: string; items?: Item[]; refillId?: string } : {};
+        if (j.reqId) setReqId((cur) => cur ?? j.reqId);
+        if (j.refillId) setRefillId((cur) => cur ?? j.refillId);
+        if (Array.isArray(j.items) && j.items.length) setItems((cur) => (cur.length ? cur : j.items!));
+      } catch {}
+      restored.current = ref;
+    }).catch(() => { restored.current = ref; });
+    return () => { alive = false; };
+  }, [ref]);
+  useEffect(() => {
+    if (!ref || restored.current !== ref) return;
+    void AsyncStorage.setItem('sortit.session.' + ref, JSON.stringify({ reqId, items, refillId }));
+  }, [ref, reqId, items, refillId]);
   // The delivery area follows the address the customer picked.
   useEffect(() => { if (auth.activeAddress) setArea(auth.activeAddress.line); }, [auth.activeAddress?.id, auth.activeAddress?.line]); // eslint-disable-line react-hooks/exhaustive-deps
   const value = useMemo<Ctx>(() => ({
