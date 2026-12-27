@@ -12,6 +12,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { IS_PHARMACY_APP, REAL_AUTH } from './config';
 import { sb } from './supabase';
 import type { Item } from './backend';
+import { withRefill } from './cart';
 
 export const DEMO_OTP = '123456';
 export { REAL_AUTH };
@@ -222,7 +223,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setActiveAddress: (id) => mutate((p) => ({ ...p, activeAddressId: id })),
       addRefill: ({ label, items, pharmacy, startsInDays = REFILL_DAYS }) => {
         const plan: RefillPlan = { id: rid(), label, items: items.map((i) => ({ ...i })), pharmacy, nextDue: Date.now() + startsInDays * DAY, remindDays: 3, active: true };
-        mutate((p) => ({ ...p, refills: [...p.refills, plan] }));
+        mutate((p) => ({ ...p, refills: withRefill(p.refills, plan) }));
         return plan;
       },
       updateRefill: (id, patch) => mutate((p) => ({ ...p, refills: p.refills.map((r) => (r.id === id ? { ...r, ...patch } : r)) })),

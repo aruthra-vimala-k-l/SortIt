@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SupabaseClient } from '@supabase/supabase-js';
 import { BACKEND_LOCAL, DEMO, SIM_PHARMACIES } from './config';
 import { callFunction, sb } from './supabase';
+import { MAX_LIVE_REQUESTS, TOO_MANY_MSG, findLiveDuplicate, friendlyCreateError, liveCount, mergeItems } from './cart';
 import { PERSONAS, chatReply, decide, kmBetween } from './sim/personas';
 
 export type Item = { id: string; name: string; pack: string; unit: string; mrp: number; qty: number; rx?: boolean; custom?: boolean };
@@ -144,18 +145,21 @@ class LocalBackend implements Backend {
     }
   }
   async create(input: CreateInput) {
-    await this.ready;
+    await this.ready; this.sweep();
+    const dup = findLiveDuplicate([...this.reqs.values()], input);
+    if (dup) return dup;           // a double tap, a second tab or a retry resumes the first request instead of broadcasting twice
+    if (input.customerRef && liveCount([...this.reqs.values()], input.customerRef) >= MAX_LIVE_REQUESTS) throw new Error(TOO_MANY_MSG);
     const now = Date.now();
     const r: Req = {
       id: Math.random().toString(36).slice(2, 8),
-      items: input.items,
+      items: mergeItems(input.items),
       area: input.area,
       hasRx: input.hasRx,
       rxImage: input.rxImage,
       customerRef: input.customerRef, lat: input.lat, lng: input.lng,
       fulfilment: 'pickup',
       deliveryFee: 0,
-      total: input.items.reduce((s, i) => s + i.mrp * i.qty, 0),
+      total: mergeItems(input.items).reduce((s, i) => s + i.mrp * i.qty, 0),
       status: 'open',
       respondedCount: 0,
       nearbyCount: 18,
@@ -278,12 +282,20 @@ class SupabaseBackend implements Backend {
     if (!DEMO && (input.lat == null || input.lng == null)) throw new Error('Set your delivery location on the map first, so nearby pharmacies can be found.');
     const rx = input.rxImage ? await this.uploadRx(id, input.rxImage, input.customerRef) : null;
     const row = {
-      id, items: input.items, area: input.area, has_rx: input.hasRx, rx_image: rx, customer_ref: input.customerRef ?? null, lat: input.lat ?? null, lng: input.lng ?? null,
-      total: input.items.reduce((s, i) => s + i.mrp * i.qty, 0), status: 'open', nearby_count: 18,
+      id, items: mergeItems(input.items), area: input.area, has_rx: input.hasRx, rx_image: rx, customer_ref: input.customerRef ?? null, lat: input.lat ?? null, lng: input.lng ?? null,
+      total: mergeItems(input.items).reduce((s, i) => s + i.mrp * i.qty, 0), status: 'open', nearby_count: 18,
       broadcast_ends_at: new Date(now + BROADCAST_SECONDS * 1000).toISOString(),
     };
     const { data, error } = await this.sb.from('mediship_requests').insert(row).select().single();
-    if (error) throw error;
+    if (error) {
+      // the database allows one live request per customer per exact item list: resume the first one instead of failing
+      if (error.code === '23505' && input.customerRef) {
+        const mine = await this.listMine(input.customerRef);
+        const dup = findLiveDuplicate(mine, input);
+        if (dup) return dup;
+      }
+      throw new Error(friendlyCreateError(error.message));
+    }
     const req = toReq(data as Row);
     runSims(this, req);
     return req;

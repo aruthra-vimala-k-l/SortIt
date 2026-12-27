@@ -9,6 +9,7 @@ await db.exec(readFileSync(new URL('base.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261227_real_payments_pharmacies_delivery.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261228_pharmacy_licence_renewal.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261228_round3_security.sql', here), 'utf8'));
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261229_round4_duplicates.sql', here), 'utf8'));
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; console.log('PASS', name); } catch (e) { fail++; console.log('FAIL', name, '\n   ', String(e.message).split("\n").slice(0,6).join(" | ")); } };
@@ -39,7 +40,7 @@ await ph(PH_EXP, 'Expired Licence', 13.0450, 80.2350, 'TN-20-004', 'approved', '
 
 const mkReq = (user, id, extra = {}) => as('authenticated', user,
   `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, has_rx, rx_image)
-   values ($1, '[]', 'T Nagar', 0, now() + interval '3 minutes', $2, $3, $4, $5, $6)`,
+   values ($1, jsonb_build_array(jsonb_build_object('id','med-'||$1::text,'name','Test','qty',1,'mrp',10)), 'T Nagar', 0, now() + interval '3 minutes', $2, $3, $4, $5, $6)`,
   [id, user, extra.lat ?? CUST.lat, extra.lng ?? CUST.lng, extra.rx ?? false, extra.rxImage ?? null]);
 
 await t('security status is ready with the demo switches off', async () => {
@@ -63,9 +64,9 @@ await t('security status goes red if RLS is switched off or an open read policy 
 
 await mkReq(CUST_A, 'reqA1');
 await t('customer cannot create a request without coordinates', async () => {
-  await fails(as('authenticated', CUST_A, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref) values ('nocoord','[]','x',0, now()+interval '3 min', $1)`, [CUST_A]));
+  await fails(as('authenticated', CUST_A, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref) values ('nocoord','[{"id":"t","name":"Test","qty":1,"mrp":10}]','x',0, now()+interval '3 min', $1)`, [CUST_A]));
 });
-await t('customer cannot create a request in someone else\'s name', async () => { await fails((async () => as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng) values ('spoof2','[]','x',0, now()+interval '3 min', $1, 1, 1)`, [CUST_A]))()); });
+await t('customer cannot create a request in someone else\'s name', async () => { await fails((async () => as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng) values ('spoof2','[{"id":"t","name":"Test","qty":1,"mrp":10}]','x',0, now()+interval '3 min', $1, 1, 1)`, [CUST_A]))()); });
 await t('customer sees only their own requests; anon and others see none', async () => {
   assert.equal((await as('authenticated', CUST_A, "select id from mediship_requests where id='reqA1'")).rows.length, 1);
   assert.equal((await as('authenticated', CUST_B, "select id from mediship_requests where id='reqA1'")).rows.length, 0);
@@ -220,7 +221,7 @@ await t('Rx orders cannot be switched to delivery', async () => {
 });
 await t('Rx photo path must live in the customer\'s own folder', async () => {
   await fails(as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, has_rx, rx_image)
-    values ('rxbad','[]','x',0, now()+interval '3 min', $1, 1, 1, true, $2)`, [CUST_B, `storage:${CUST_A}/steal.jpg`]));
+    values ('rxbad','[{"id":"t","name":"Test","qty":1,"mrp":10}]','x',0, now()+interval '3 min', $1, 1, 1, true, $2)`, [CUST_B, `storage:${CUST_A}/steal.jpg`]));
 });
 await t('Rx photo is readable by the owner and the pharmacy deciding, not by others', async () => {
   const can = (u, p) => as('authenticated', u, 'select mediship_can_read_rx($1) c', [p]).then((r) => r.rows[0].c);
@@ -284,7 +285,7 @@ await t('R3: a customer cannot forge server-controlled columns on insert', async
   const phId = (await sys('select id from mediship_pharmacies where user_id=$1', [PH_NEAR])).rows[0].id;
   await as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, rx_image, has_rx,
       pharmacy_id, created_at, rating, needs_refund, fulfilment, delivery_fee, responded_count, hold_min, pay_by_at, pickup_until, delivery_partner)
-    values ('forged','[]','x',0, now() + interval '30 days', $1, 13.04, 80.23, $2, false,
+    values ('forged','[{"id":"t","name":"Test","qty":1,"mrp":10}]','x',0, now() + interval '30 days', $1, 13.04, 80.23, $2, false,
       $3, now() + interval '30 days', 5, true, 'delivery', 99, 50, 9999, now() + interval '30 days', now() + interval '30 days', 'me')`,
     [CUST_B, `storage:${CUST_B}/forged.jpg`, phId]);
   const r = await status('forged');
@@ -299,7 +300,7 @@ await t('R3: a customer cannot forge server-controlled columns on insert', async
 });
 await t('R3: Rx-flagged or asked-by-name items never go to delivery, whatever has_rx says', async () => {
   for (const [id, items] of [['itRx', '[{"id":"a","name":"Pantoprazole","rx":true,"qty":1}]'], ['itCustom', '[{"id":"c","name":"Mystery","custom":true,"qty":1}]']]) {
-    await as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, has_rx) values ($1,$2::jsonb,'x',0, now()+interval '3 min', $3, 13.04, 80.23, false)`, [id, items, CUST_B]);
+    await as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, has_rx, rx_image) values ($1,$2::jsonb,'x',0, now()+interval '3 min', $3, 13.04, 80.23, false, $4)`, [id, items, CUST_B, id === 'itRx' ? `storage:${CUST_B}/itRx.jpg` : null]);
     await as('authenticated', PH_NEAR, 'select mediship_make_offer($1,$2,30)', [id, 'x']);
     const oid = (await sys('select id from mediship_offers where request_id=$1', [id])).rows[0].id;
     const r = (await as('authenticated', CUST_B, "select to_jsonb(mediship_choose_offer($1,$2,'delivery')) r", [id, oid])).rows[0].r;
@@ -379,7 +380,7 @@ await t('R3: a pharmacy loses the Rx photo once the order is over', async () => 
 await t('demo switches restore the open prototype behaviour (and only then)', async () => {
   await sys("update mediship_config set value='true' where key in ('demo_pharmacies','demo_payments','demo_open_access')");
   assert.ok((await as('anon', null, 'select id from mediship_requests')).rows.length > 0);
-  await as('anon', null, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, lat, lng) values ('demo1','[]','x',0, now()+interval '3 min', 1, 1)`);
+  await as('anon', null, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, lat, lng) values ('demo1','[{"id":"t","name":"Test","qty":1,"mrp":10}]','x',0, now()+interval '3 min', 1, 1)`);
   assert.ok((await as('anon', null, "select to_jsonb(mediship_make_offer('demo1','Pretend Pharmacy',20)) r")).rows[0].r.id);
   await sys("update mediship_config set value='false' where key in ('demo_pharmacies','demo_payments','demo_open_access')");
   assert.equal((await as('anon', null, 'select id from mediship_requests')).rows.length, 0);

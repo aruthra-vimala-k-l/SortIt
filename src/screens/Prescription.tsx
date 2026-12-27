@@ -38,8 +38,8 @@ export default function PrescriptionScreen() {
   const blocked = (rxItems.length > 0 && !rx) || (!!rx && !consent); // prescription-only medicines never go out without a photo
   const broadcast = async () => {
     if (!items.length || busy || blocked || sending.current) return;
-    sending.current = true;
     if (!area.trim()) { router.push('/location'); return; } // pharmacies are matched by area, so we need one
+    sending.current = true;       // set only once we really send: it used to be set before the area check, so after adding an address the button did nothing
     setBusy(true);
     try {
       const r = await backend.create({ items, area, hasRx: !!rx, rxImage: rx, customerRef: account?.ref, lat: activeAddress?.lat, lng: activeAddress?.lng });
