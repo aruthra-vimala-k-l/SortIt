@@ -198,6 +198,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    clearTimeout(syncTimer.current);     // a queued profile upload must not fire after (or into) another session
     if (REAL_AUTH) { try { await real().auth.signOut(); } catch {} }
     await AsyncStorage.removeItem(K.session);
     setAccount(undefined); setProfile(emptyProfile());

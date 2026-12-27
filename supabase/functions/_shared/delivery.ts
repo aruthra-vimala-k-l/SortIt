@@ -102,7 +102,9 @@ export class MockDeliveryProvider implements DeliveryProvider {
 }
 
 export function getDeliveryProvider(env: DeliveryEnv, f: Fetch = fetch): DeliveryProvider {
-  const name = env.DELIVERY_PROVIDER ?? 'mock';
+  // No default: a missing setting in production must not quietly book pretend couriers.
+  const name = env.DELIVERY_PROVIDER;
+  if (!name) throw new Error('DELIVERY_PROVIDER is not set (use "mock" for development or "borzo")');
   if (name === 'borzo') return new BorzoProvider(env, f);
   if (name === 'mock') return new MockDeliveryProvider(env);
   throw new Error(`Unknown DELIVERY_PROVIDER "${name}". Add an adapter in _shared/delivery.ts (Porter, Shadowfax Flash would slot in here).`);

@@ -8,6 +8,7 @@ const here = new URL('.', import.meta.url);
 await db.exec(readFileSync(new URL('base.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261227_real_payments_pharmacies_delivery.sql', here), 'utf8'));
 await db.exec(readFileSync(new URL('../../supabase/migrations/20261228_pharmacy_licence_renewal.sql', here), 'utf8'));
+await db.exec(readFileSync(new URL('../../supabase/migrations/20261228_round3_security.sql', here), 'utf8'));
 
 let pass = 0, fail = 0;
 const t = async (name, fn) => { try { await fn(); pass++; console.log('PASS', name); } catch (e) { fail++; console.log('FAIL', name, '\n   ', String(e.message).split("\n").slice(0,6).join(" | ")); } };
@@ -270,6 +271,111 @@ await t('admin review: needs a reason to reject, needs documents + location to a
   await as('authenticated', ADMIN, "select mediship_review_pharmacy($1,'suspended','complaint')", [id]);
   assert.equal((await as('authenticated', NEW, 'select mediship_pharmacy_open() r')).rows.length, 0);
 });
+// ---------------------------------------------------------------------------------------------
+// Round 3 (security review)
+const heldReq = async (id, user, pharmUser, fulfil = 'pickup', extra = {}) => {
+  await mkReq(user, id, extra);
+  await as('authenticated', pharmUser, 'select mediship_make_offer($1,$2,30)', [id, 'x']);
+  const oid = (await sys('select id from mediship_offers where request_id=$1', [id])).rows[0].id;
+  return (await as('authenticated', user, "select to_jsonb(mediship_choose_offer($1,$2,$3)) r", [id, oid, fulfil])).rows[0].r;
+};
+const status = async (id) => (await sys('select * from mediship_requests where id=$1', [id])).rows[0];
+await t('R3: a customer cannot forge server-controlled columns on insert', async () => {
+  const phId = (await sys('select id from mediship_pharmacies where user_id=$1', [PH_NEAR])).rows[0].id;
+  await as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, rx_image, has_rx,
+      pharmacy_id, created_at, rating, needs_refund, fulfilment, delivery_fee, responded_count, hold_min, pay_by_at, pickup_until, delivery_partner)
+    values ('forged','[]','x',0, now() + interval '30 days', $1, 13.04, 80.23, $2, false,
+      $3, now() + interval '30 days', 5, true, 'delivery', 99, 50, 9999, now() + interval '30 days', now() + interval '30 days', 'me')`,
+    [CUST_B, `storage:${CUST_B}/forged.jpg`, phId]);
+  const r = await status('forged');
+  assert.equal(r.pharmacy_id, null, 'pharmacy_id'); assert.equal(r.rating, null); assert.equal(r.needs_refund, false);
+  assert.equal(r.fulfilment, 'pickup'); assert.equal(r.delivery_fee, 0); assert.equal(r.responded_count, 0); assert.equal(r.hold_min, null);
+  assert.equal(r.pay_by_at, null); assert.equal(r.pickup_until, null); assert.equal(r.delivery_partner, null);
+  assert.ok(new Date(r.created_at) <= new Date(), 'created_at is the server clock');
+  assert.ok(new Date(r.broadcast_ends_at) <= new Date(Date.now() + 6 * 60000), 'broadcast window is capped');
+  assert.equal(r.has_rx, true, 'a photo means a prescription order');
+  assert.equal((await as('authenticated', PH_NEAR, "select mediship_pharmacy_has('forged') h")).rows[0].h, false);
+  await sys("update mediship_requests set status='cancelled' where id='forged'");
+});
+await t('R3: Rx-flagged or asked-by-name items never go to delivery, whatever has_rx says', async () => {
+  for (const [id, items] of [['itRx', '[{"id":"a","name":"Pantoprazole","rx":true,"qty":1}]'], ['itCustom', '[{"id":"c","name":"Mystery","custom":true,"qty":1}]']]) {
+    await as('authenticated', CUST_B, `insert into mediship_requests (id, items, area, total, broadcast_ends_at, customer_ref, lat, lng, has_rx) values ($1,$2::jsonb,'x',0, now()+interval '3 min', $3, 13.04, 80.23, false)`, [id, items, CUST_B]);
+    await as('authenticated', PH_NEAR, 'select mediship_make_offer($1,$2,30)', [id, 'x']);
+    const oid = (await sys('select id from mediship_offers where request_id=$1', [id])).rows[0].id;
+    const r = (await as('authenticated', CUST_B, "select to_jsonb(mediship_choose_offer($1,$2,'delivery')) r", [id, oid])).rows[0].r;
+    assert.equal(r.fulfilment, 'pickup', id); assert.equal(r.delivery_fee, 0, id);
+    assert.equal((await as('authenticated', CUST_B, "select to_jsonb(mediship_set_fulfilment($1,'delivery')) r", [id])).rows[0].r.fulfilment, 'pickup', id);
+  }
+});
+await t('R3: switching to delivery after the payment link was made cannot underpay', async () => {
+  await heldReq('reqSw', CUST_A, PH_NEAR, 'pickup');
+  await sys("select mediship_payment_record('reqSw','razorpay','plink_sw',1500)");
+  await as('authenticated', CUST_A, "select mediship_set_fulfilment('reqSw','delivery')");
+  assert.equal((await status('reqSw')).delivery_fee, 40);
+  const res = (await sys("select mediship_pay_verified('razorpay','plink_sw','pay_sw',1500,'esw') r")).rows[0].r;
+  assert.notEqual(res, 'paid');
+  const r = await status('reqSw'); assert.equal(r.status, 'held'); assert.equal(r.needs_refund, true);
+  assert.equal((await sys("select status from mediship_payments where provider_ref='plink_sw'")).rows[0].status, 'refund_due');
+});
+await t('R3: a payment with the wrong amount is flagged for refund, not just dropped', async () => {
+  await heldReq('reqMis', CUST_A, PH_NEAR, 'pickup');
+  await sys("select mediship_payment_record('reqMis','razorpay','plink_mis',1500)");
+  assert.equal((await sys("select mediship_pay_verified('razorpay','plink_mis','pay_m',100,'em1') r")).rows[0].r, 'amount_mismatch');
+  assert.equal((await sys("select status from mediship_payments where provider_ref='plink_mis'")).rows[0].status, 'refund_due');
+  assert.equal((await status('reqMis')).needs_refund, true);
+});
+await t('R3: hold time must be sensible', async () => {
+  await mkReq(CUST_A, 'reqHold');
+  for (const h of [0, -5, 4, 241, 100000]) await fails(as('authenticated', PH_NEAR, "select mediship_make_offer('reqHold','x',$1)", [h]), /hold/);
+  await as('authenticated', PH_NEAR, "select mediship_make_offer('reqHold','x',45)");
+  await sys("update mediship_requests set status='cancelled' where id='reqHold'");
+});
+await t('R3: only one courier booking can start for an order, even when two calls race', async () => {
+  await heldReq('reqDel', CUST_A, PH_NEAR, 'delivery');
+  await as('authenticated', CUST_A, "select mediship_set_delivery_details('reqDel','Aru','9876543210','12 Lake View Rd',13.04,80.23)");
+  await sys("select mediship_payment_record('reqDel','razorpay','plink_del',5500)");
+  assert.equal((await sys("select mediship_pay_verified('razorpay','plink_del','pay_d',5500,'ed1') r")).rows[0].r, 'paid');
+  const ctx = () => sys('select mediship_delivery_context($1,$2) c', ['reqDel', PH_NEAR]).then((r) => r.rows[0].c);
+  await sys("update mediship_pharmacies set phone=null where user_id=$1", [PH_NEAR]);
+  assert.equal((await ctx()).reason, 'pharmacy_phone_missing');
+  await sys("update mediship_pharmacies set phone='9876543210' where user_id=$1", [PH_NEAR]);
+  assert.equal((await ctx()).ok, true);
+  assert.equal((await ctx()).reason, 'already_created', 'second caller is turned away before the courier is booked');
+  await sys("select mediship_delivery_save('reqDel','borzo',null,'failed',0,null,'boom')");
+  assert.equal((await ctx()).ok, true, 'a failed attempt can be retried');
+  await sys("update mediship_deliveries set updated_at = now() - interval '5 minutes' where request_id='reqDel'");
+  assert.equal((await ctx()).ok, true, 'a stuck reservation expires');
+});
+await t('R3: a customer cannot choose an offer from a pharmacy that was suspended, or after the offer window', async () => {
+  await mkReq(CUST_A, 'reqSusp');
+  await as('authenticated', PH_NEAR2, "select mediship_make_offer('reqSusp','x',30)");
+  const oid = (await sys("select id from mediship_offers where request_id='reqSusp'")).rows[0].id;
+  await sys("update mediship_pharmacies set status='suspended', reject_reason='x' where user_id=$1", [PH_NEAR2]);
+  assert.equal((await as('authenticated', CUST_A, "select (mediship_choose_offer('reqSusp',$1,'pickup')).id r", [oid])).rows[0].r, null);
+  await sys("update mediship_pharmacies set status='approved', reject_reason=null where user_id=$1", [PH_NEAR2]);
+  await sys("update mediship_requests set created_at = now() - interval '11 minutes', broadcast_ends_at = now() - interval '8 minutes' where id='reqSusp'");
+  assert.equal((await as('authenticated', CUST_A, "select (mediship_choose_offer('reqSusp',$1,'pickup')).id r", [oid])).rows[0].r, null);
+  await sys("update mediship_requests set status='cancelled' where id='reqSusp'");
+});
+await t('R3: chat cannot be flooded', async () => {
+  await heldReq('reqChat', CUST_A, PH_NEAR, 'pickup');
+  let ok = 0;
+  for (let i = 0; i < 130; i++) { try { await as('authenticated', CUST_A, "select mediship_send_message('reqChat',$1,'hi')", ['m' + i]); ok++; } catch {} }
+  assert.equal(ok, 100); assert.equal((await sys("select count(*)::int c from mediship_messages where request_id='reqChat'")).rows[0].c, 100);
+});
+await t('R3: payment links are limited per order', async () => {
+  await heldReq('reqSpam', CUST_A, PH_NEAR, 'pickup');
+  for (let i = 0; i < 5; i++) await sys('select mediship_payment_record($1,$2,$3,1500)', ['reqSpam', 'razorpay', 'spam' + i]);
+  assert.equal((await sys("select mediship_payment_quote('reqSpam',$1) q", [CUST_A])).rows[0].q.reason, 'too_many_attempts');
+});
+await t('R3: a pharmacy loses the Rx photo once the order is over', async () => {
+  const p = `${CUST_A}/reqRx2.jpg`;
+  assert.equal((await as('authenticated', PH_NEAR, 'select mediship_can_read_rx($1) c', [p])).rows[0].c, true);
+  await sys("update mediship_requests set status='expired' where id='reqRx2'");
+  assert.equal((await as('authenticated', PH_NEAR, 'select mediship_can_read_rx($1) c', [p])).rows[0].c, false);
+  assert.equal((await as('authenticated', CUST_A, 'select mediship_can_read_rx($1) c', [p])).rows[0].c, true, 'owner still can');
+});
+
 await t('demo switches restore the open prototype behaviour (and only then)', async () => {
   await sys("update mediship_config set value='true' where key in ('demo_pharmacies','demo_payments','demo_open_access')");
   assert.ok((await as('anon', null, 'select id from mediship_requests')).rows.length > 0);

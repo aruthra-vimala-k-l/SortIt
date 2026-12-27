@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { createPayment, paymentWebhook, createDelivery, deliveryWebhook } from '../../supabase/functions/_shared/handlers.ts';
 import { hmacHex } from '../../supabase/functions/_shared/crypto.ts';
+import { sweepRx } from '../../supabase/functions/_shared/sweep.ts';
 import { mapBorzoStatus } from '../../supabase/functions/_shared/delivery.ts';
 
 let pass = 0, fail = 0;
@@ -55,7 +56,7 @@ await t('create-payment: gateway failure is a clean 502', async () => {
   assert.equal((await createPayment(authed({ requestId: 'r1' }), d)).status, 502);
 });
 
-const paidEvent = (over = {}) => JSON.stringify({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1' } }, payment: { entity: { id: 'pay_1', amount: 5500, status: 'captured' } } }, ...over });
+const paidEvent = (over = {}) => JSON.stringify({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1' } }, payment: { entity: { id: 'pay_1', amount: 5500, status: 'captured', currency: 'INR' } } }, ...over });
 const signed = async (raw, secret = 'whsec', extra = {}) => post(null, { 'x-razorpay-signature': await hmacHex(secret, raw), 'x-razorpay-event-id': 'evt_1', ...extra }, raw);
 
 await t('payment webhook: wrong or missing signature is rejected and touches nothing', async () => {
@@ -137,6 +138,67 @@ await t('delivery webhook (mock provider): signed events from the simulator are 
 await t('unconfigured provider answers 503 instead of crashing', async () => {
   const d = deps(); d.env = {};
   assert.equal((await paymentWebhook(post(null, {}, '{}'), d)).status, 503);
+});
+
+// ---- Round 3
+await t('R3 payment webhook: a non-INR or not-captured payment is never applied', async () => {
+  for (const pay of [{ id: 'pay_1', amount: 5500, status: 'captured', currency: 'USD' }, { id: 'pay_1', amount: 5500 }, { id: 'pay_1', amount: 5500, status: 'authorized', currency: 'INR' }]) {
+    const d = deps(); d.rpcReply = () => ({ data: 'paid', error: null });
+    const raw = JSON.stringify({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1' } }, payment: { entity: pay } } });
+    const res = await paymentWebhook(await signed(raw), d);
+    assert.equal(res.status, 200); assert.equal(d.calls.length, 0, JSON.stringify(pay));
+  }
+});
+await t('R3 payment webhook: INR captured payment still works', async () => {
+  const d = deps(); d.rpcReply = () => ({ data: 'paid', error: null });
+  const raw = JSON.stringify({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1' } }, payment: { entity: { id: 'pay_1', amount: 5500, status: 'captured', currency: 'INR' } } } });
+  assert.equal((await paymentWebhook(await signed(raw), d)).status, 200); assert.equal(d.calls.length, 1);
+});
+await t('R3 delivery: with no DELIVERY_PROVIDER set the functions fail closed instead of faking couriers', async () => {
+  const d = deps(); delete d.env.DELIVERY_PROVIDER; d.rpcReply = () => ({ data: ctxOk, error: null });
+  const res = await createDelivery(authed({ requestId: 'r1', billInr: 10 }), d);
+  assert.equal(res.status, 503);
+  assert.equal((await deliveryWebhook(post(null, {}, '{}'), d)).status, 503);
+});
+await t('R3 create-delivery: if the courier was booked but saving failed, say so (never report success)', async () => {
+  const d = deps();
+  d.rpcReply = (fn) => (fn === 'mediship_delivery_context' ? { data: ctxOk, error: null } : fn === 'mediship_delivery_save' ? { data: null, error: { message: 'db down' } } : { data: null, error: null });
+  d.fetchReply = () => new Response(JSON.stringify({ is_successful: true, order: { order_id: 778, status: 'new' } }), { status: 200 });
+  const res = await createDelivery(authed({ requestId: 'r1', billInr: 10 }), d);
+  assert.equal(res.status, 500); const j = await res.json(); assert.equal(j.orderId, '778');
+});
+await t('R3 create-delivery: bill must be a number, not a boolean or blank', async () => {
+  for (const b of [true, '', null, [], {}]) assert.equal((await createDelivery(authed({ requestId: 'r1', billInr: b }), deps())).status, 400, JSON.stringify(b));
+});
+
+const storeOf = (folders, files, opts = {}) => {
+  const removed = [];
+  return { removed,
+    listFolders: async (offset, limit) => folders.slice(offset, offset + limit).map((name) => ({ name })),
+    listFiles: async (f, offset, limit) => (files[f] ?? []).slice(offset, offset + limit),
+    remove: async (paths) => { if (opts.removeFails) throw new Error('storage down'); removed.push(...paths); },
+    sweep: async () => (opts.sweepFails ? { message: 'rpc down' } : null) };
+};
+const cron = (secret) => new Request('https://fn.test/', { method: 'POST', headers: secret == null ? {} : { authorization: `Bearer ${secret}` } });
+const old = new Date(Date.now() - 30 * 3600e3).toISOString(), fresh = new Date().toISOString();
+await t('R3 sweep-rx: secret required (and none configured means closed)', async () => {
+  const st = storeOf(['a'], { a: [{ name: 'x.jpg', created_at: old }] });
+  assert.equal((await sweepRx(cron('nope'), { secret: 's3', store: st })).status, 403);
+  assert.equal((await sweepRx(cron(null), { secret: 's3', store: st })).status, 403);
+  assert.equal((await sweepRx(cron('s3'), { secret: undefined, store: st })).status, 403);
+  assert.deepEqual(st.removed, []);
+});
+await t('R3 sweep-rx: removes only old photos, across more folders and files than one page', async () => {
+  const folders = Array.from({ length: 2500 }, (_, i) => `u${i}`);
+  const files = { u2400: [{ name: 'old.jpg', created_at: old }, { name: 'new.jpg', created_at: fresh }] };
+  const st = storeOf(folders, files);
+  const res = await sweepRx(cron('s3'), { secret: 's3', store: st });
+  assert.equal(res.status, 200); assert.deepEqual(st.removed, ['u2400/old.jpg']); assert.equal((await res.json()).removed, 1);
+});
+await t('R3 sweep-rx: storage or database failures are reported, not swallowed', async () => {
+  const files = { a: [{ name: 'x.jpg', created_at: old }] };
+  assert.equal((await sweepRx(cron('s3'), { secret: 's3', store: storeOf(['a'], files, { removeFails: true }) })).status, 500);
+  assert.equal((await sweepRx(cron('s3'), { secret: 's3', store: storeOf(['a'], files, { sweepFails: true }) })).status, 500);
 });
 
 console.log(`\n${pass} passed, ${fail} failed`); process.exit(fail ? 1 : 0);

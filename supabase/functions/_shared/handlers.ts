@@ -69,7 +69,7 @@ export async function createDelivery(req: Request, d: Deps): Promise<Response> {
   const user = await caller(req, d);
   if (!user) return json(401, { error: 'Sign in first' });
   const { requestId, billInr } = await bodyOf(req);
-  const bill = Number(billInr);
+  const bill = typeof billInr === 'number' ? billInr : typeof billInr === 'string' && billInr.trim() !== '' ? Number(billInr) : NaN;
   if (typeof requestId !== 'string' || !Number.isFinite(bill) || bill < 0 || bill > 50000) return json(400, { error: 'requestId and billInr (0 to 50000) required' });
   const c = await d.rpc('mediship_delivery_context', { p_request_id: requestId, p_user: user });
   if (c.error) return json(500, { error: 'lookup failed' });
@@ -79,9 +79,12 @@ export async function createDelivery(req: Request, d: Deps): Promise<Response> {
   const codPaise = Math.round(bill * 100);
   try {
     const o = await provider.createOrder({ requestId, pickup: c.data.pickup, drop: c.data.drop, codPaise });
-    await d.rpc('mediship_delivery_save', { p_request_id: requestId, p_provider: provider.name, p_order_id: o.orderId, p_status: o.status, p_cod_paise: codPaise, p_tracking: o.trackingUrl ?? null, p_error: null });
+    const saved = await d.rpc('mediship_delivery_save', { p_request_id: requestId, p_provider: provider.name, p_order_id: o.orderId, p_status: o.status, p_cod_paise: codPaise, p_tracking: o.trackingUrl ?? null, p_error: null });
+    // The courier exists at the partner. If we could not record it, say so loudly and hand back the id so it can be reconciled.
+    if (saved.error) return json(500, { error: 'courier booked but not recorded; contact support', orderId: o.orderId, provider: provider.name });
     return json(200, { provider: provider.name, orderId: o.orderId, trackingUrl: o.trackingUrl ?? null });
   } catch (e) {
+    // Best effort: if even this fails the reservation expires by itself after two minutes.
     await d.rpc('mediship_delivery_save', { p_request_id: requestId, p_provider: provider.name, p_order_id: null, p_status: 'failed', p_cod_paise: codPaise, p_tracking: null, p_error: String((e as Error).message).slice(0, 300) });
     return json(502, { error: 'delivery partner error' });
   }

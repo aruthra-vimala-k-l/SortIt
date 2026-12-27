@@ -58,7 +58,9 @@ export class RazorpayProvider implements PaymentProvider {
     if (e.event !== 'payment_link.paid') return { kind: 'ignored', reason: String(e.event) };
     const link = e.payload?.payment_link?.entity, pay = e.payload?.payment?.entity;
     if (!link?.id || !pay?.id || typeof pay.amount !== 'number') return { kind: 'ignored', reason: 'missing fields' };
-    if (pay.status && pay.status !== 'captured') return { kind: 'ignored', reason: `payment ${pay.status}` };
+    // Only a captured INR payment counts. A missing status or another currency is never treated as paid.
+    if (pay.status !== 'captured') return { kind: 'ignored', reason: `payment ${pay.status ?? 'status missing'}` };
+    if (pay.currency !== 'INR') return { kind: 'ignored', reason: `currency ${pay.currency ?? 'missing'}` };
     return { kind: 'paid', providerRef: link.id, paymentId: pay.id, amountPaise: pay.amount, eventId: h.get('x-razorpay-event-id') };
   }
 }
