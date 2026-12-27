@@ -6,34 +6,16 @@ import { BACKEND_LOCAL, DEMO, IS_PHARMACY_APP } from './config';
 import { DEMO_PHARMACY_NAME } from './backend';
 import { sb } from './supabase';
 import { useAuth } from './auth';
+import { PharmacyForm, validateForm } from './pharmacyRules';
+export { distanceLabel, validateForm, validDate } from './pharmacyRules';
+export type { PharmacyForm } from './pharmacyRules';
 
 export type PharmacyStatus = 'pending' | 'approved' | 'rejected' | 'suspended';
-export type PharmacyForm = {
-  name: string; ownerName: string; phone: string; address: string; city: string; pincode: string; lat?: number; lng?: number;
-  licenceNo: string; licenceState: string; licenceValidUntil: string; pharmacistName: string; pharmacistRegNo: string;
-};
 export type PharmacyRec = PharmacyForm & { id: string; userId: string; status: PharmacyStatus; rejectReason?: string; licenceDocPath?: string; createdAt: string; simulated?: boolean };
 export type LicenceDoc = { base64: string; mime: 'image/jpeg' | 'image/png' };
 
 /** In demo mode the approval step is skipped unless EXPO_PUBLIC_PHARMACY_GATE=1 (used by the browser tests of the onboarding flow). */
 export const GATE = !DEMO || process.env.EXPO_PUBLIC_PHARMACY_GATE === '1';
-
-// Same checks the database enforces, so people see the problem before they submit.
-export function validateForm(f: PharmacyForm, hasDoc: boolean): string | null {
-  if (f.name.trim().length < 2) return 'Enter the pharmacy name.';
-  if (f.ownerName.trim().length < 2) return 'Enter the owner name.';
-  if (!/^[6-9]\d{9}$/.test(f.phone.replace(/\D/g, '').slice(-10))) return 'Enter a 10-digit mobile number for the pharmacy.';
-  if (f.address.trim().length < 5) return 'Enter the full shop address.';
-  if (!f.city.trim()) return 'Enter the city.';
-  if (!/^[1-9]\d{5}$/.test(f.pincode.trim())) return 'Enter a 6-digit PIN code.';
-  if (f.lat == null || f.lng == null || Number.isNaN(f.lat) || Number.isNaN(f.lng)) return 'Add the shop location (use the location button) so nearby customers can be matched.';
-  if (f.licenceNo.trim().length < 5) return 'Enter the drug licence number (Form 20 / 21).';
-  if (!f.licenceState.trim()) return 'Enter the state that issued the licence.';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.licenceValidUntil) || new Date(f.licenceValidUntil) < new Date(new Date().toDateString())) return 'Enter a licence expiry date in the future (YYYY-MM-DD).';
-  if (!f.pharmacistName.trim() || !f.pharmacistRegNo.trim()) return 'Enter the registered pharmacist on duty and their registration number.';
-  if (!hasDoc) return 'Upload a clear photo of the drug licence.';
-  return null;
-}
 
 export interface Registry {
   mine(userId: string): Promise<PharmacyRec | undefined>;
@@ -51,19 +33,23 @@ export const isLive = (r?: PharmacyRec) => !!r && r.status === 'approved' && !ex
 
 // ---- device-only ---------------------------------------------------------------------------------------------------
 const LKEY = 'sortit.pharmacies.v1';
+const sameLicence = (r: PharmacyForm, f: PharmacyForm) => r.licenceNo.trim().toUpperCase() === f.licenceNo.trim().toUpperCase() && r.licenceState.trim().toUpperCase() === f.licenceState.trim().toUpperCase();
 class LocalRegistry implements Registry {
   private async all(): Promise<PharmacyRec[]> { try { return JSON.parse((await AsyncStorage.getItem(LKEY)) ?? '[]'); } catch { return []; } }
   private async save(l: PharmacyRec[]) { await AsyncStorage.setItem(LKEY, JSON.stringify(l)); }
   async mine(u: string) { return (await this.all()).find((r) => r.userId === u); }
   async register(u: string, f: PharmacyForm, doc: LicenceDoc) {
     const l = await this.all();
-    if (l.some((r) => r.licenceNo.toUpperCase() === f.licenceNo.toUpperCase() && r.licenceState.toUpperCase() === f.licenceState.toUpperCase())) return 'That licence number is already registered.';
+    if (l.some((r) => r.userId === u)) return 'This account already has an application.';
+    if (l.some((r) => sameLicence(r, f))) return 'That licence number is already registered.';
     l.push({ ...f, id: rid(), userId: u, status: 'pending', licenceDocPath: 'local:' + doc.base64, createdAt: new Date().toISOString() });
     await this.save(l); return null;
   }
   async resubmit(u: string, f: PharmacyForm, doc?: LicenceDoc) {
     const l = await this.all(); const r = l.find((x) => x.userId === u);
-    if (!r || !['pending', 'rejected'].includes(r.status)) return 'This application cannot be changed now.';
+    // A live pharmacy whose licence has lapsed may renew; one that is live or suspended may not edit here.
+    if (!r || !(['pending', 'rejected'].includes(r.status) || (r.status === 'approved' && expired(r)))) return 'This application cannot be changed now.';
+    if (l.some((x) => x.id !== r.id && sameLicence(x, f))) return 'That licence number is already registered.';
     Object.assign(r, f, { status: 'pending', rejectReason: undefined }); if (doc) r.licenceDocPath = 'local:' + doc.base64;
     await this.save(l); return null;
   }

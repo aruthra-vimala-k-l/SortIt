@@ -11,8 +11,8 @@ type Ctx = {
   area: string; setArea(a: string): void;
   pharmacyName: string; setPharmacyName(n: string): void;
   items: Item[]; loadItems(items: Item[]): void; addItem(m: Med): void; addCustom(name: string): void; setQty(id: string, qty: number): void; remove(id: string): void; resetCart(): void;
-  reqId?: string; setReqId(id?: string): void;
-  refillId?: string; setRefillId(id?: string): void; // set while an order started from a monthly refill plan is being placed
+  reqId?: string; setReqId: React.Dispatch<React.SetStateAction<string | undefined>>;
+  refillId?: string; setRefillId: React.Dispatch<React.SetStateAction<string | undefined>>; // set while an order started from a monthly refill plan is being placed
   rx?: string; setRx(v?: string): void; // prescription photo (base64 JPEG), optional
 };
 const C = createContext<Ctx>(null as never);
@@ -29,6 +29,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [reqId, setReqId] = useState<string | undefined>();
   const [rx, setRx] = useState<string | undefined>();
   const [refillId, setRefillId] = useState<string | undefined>();
+  // A reload (or the browser killing a background tab on a slow phone) must not lose the request being waited on,
+  // or leave the customer on a dead radar. The open request id and the cart are kept per account.
+  const ref = auth.account?.ref;
+  const restored = React.useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!ref || restored.current === ref) return;
+    restored.current = undefined;
+    let alive = true;
+    AsyncStorage.getItem('sortit.session.' + ref).then((raw) => {
+      if (!alive) return;
+      try {
+        const j = raw ? JSON.parse(raw) as { reqId?: string; items?: Item[]; refillId?: string } : {};
+        if (j.reqId) setReqId((cur) => cur ?? j.reqId);
+        if (j.refillId) setRefillId((cur) => cur ?? j.refillId);
+        if (Array.isArray(j.items) && j.items.length) setItems((cur) => (cur.length ? cur : j.items!));
+      } catch {}
+      restored.current = ref;
+    }).catch(() => { restored.current = ref; });
+    return () => { alive = false; };
+  }, [ref]);
+  useEffect(() => {
+    if (!ref || restored.current !== ref) return;
+    void AsyncStorage.setItem('sortit.session.' + ref, JSON.stringify({ reqId, items, refillId }));
+  }, [ref, reqId, items, refillId]);
   // The delivery area follows the address the customer picked.
   useEffect(() => { if (auth.activeAddress) setArea(auth.activeAddress.line); }, [auth.activeAddress?.id, auth.activeAddress?.line]); // eslint-disable-line react-hooks/exhaustive-deps
   const value = useMemo<Ctx>(() => ({
@@ -43,14 +67,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   return <C.Provider value={value}>{children}</C.Provider>;
 }
 
+// Polling and realtime pulls can overlap; only the newest one started may write state, so an older (slower) answer
+// can never put a stale status (e.g. "held" after "paid") back on screen.
+function latest() { let n = 0; return { next: () => ++n, isLatest: (k: number) => k === n }; }
+
 // Live request: re-reads on every backend change and on a 1s tick so countdowns and expiries update.
 export function useRequest(id?: string) {
   const [req, setReq] = useState<Req | undefined>();
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
+    setReq(undefined);                       // never show the previous order while the new one loads
     if (!id) return;
-    let alive = true;
-    const pull = () => backend.get(id).then((r) => alive && setReq(r ? { ...r } : r));
+    let alive = true; const seq = latest();
+    const pull = () => { const k = seq.next(); backend.get(id).then((r) => alive && seq.isLatest(k) && setReq(r ? { ...r } : r)).catch(() => {}); };
     pull();
     const off = backend.subscribe(pull);
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -84,8 +113,8 @@ export function useOpenRequests() {
   const [list, setList] = useState<Req[]>([]);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    let alive = true;
-    const pull = () => backend.listOpen().then((r) => alive && setList(r.filter((q) => !offered.has(q.id))));
+    let alive = true; const seq = latest();
+    const pull = () => { const k = seq.next(); backend.listOpen().then((r) => alive && seq.isLatest(k) && setList(r.filter((q) => !offered.has(q.id)))).catch(() => {}); };
     pull();
     const off = backend.subscribe(pull);
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -99,8 +128,8 @@ export function useHeld(pharmacy: string) {
   const [list, setList] = useState<Req[]>([]);
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
-    let alive = true;
-    const pull = () => backend.listHeld(pharmacy).then((r) => alive && setList(r));
+    let alive = true; const seq = latest();
+    const pull = () => { const k = seq.next(); backend.listHeld(pharmacy).then((r) => alive && seq.isLatest(k) && setList(r)).catch(() => {}); };
     pull();
     const off = backend.subscribe(pull);
     const tick = setInterval(() => setNow(Date.now()), 1000);
@@ -114,8 +143,8 @@ export function useLiveValue<T>(load: () => Promise<T>, initial: T, deps: unknow
 function useLive<T>(load: () => Promise<T>, initial: T, deps: unknown[]) {
   const [v, setV] = useState<T>(initial);
   useEffect(() => {
-    let alive = true;
-    const pull = () => load().then((r) => alive && setV(r));
+    let alive = true; const seq = latest();
+    const pull = () => { const k = seq.next(); load().then((r) => alive && seq.isLatest(k) && setV(r)).catch(() => {}); };
     pull();
     const off = backend.subscribe(pull);
     const poll = setInterval(pull, 3000);
