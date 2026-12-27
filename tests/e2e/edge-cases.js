@@ -38,7 +38,7 @@ require('fs').writeFileSync('rx.png', png);
   await ph.goto(BASE + '/pharmacy/request'); await ph.waitForTimeout(2500);
   await ph.getByText('Accept request').click(); await ph.waitForTimeout(1000);
   await ph.getByText(/Reject it/).click(); await ph.waitForTimeout(1500);
-  ok(await wait(p, 'Prescription', 8000) && !(await T(p)).includes('Asking 18 pharmacies'), 'customer leaves Radar after Rx reject');
+  ok(await wait(p, 'Prescription', 8000) && !(await T(p)).includes('Asking pharmacies near you'), 'customer leaves Radar after Rx reject');
   console.log('after reject:', (await T(p)).slice(0,300));
   // --- back from Radar cancels the request
   await p.goto(BASE + '/search?q=electral'); await p.waitForTimeout(2500);

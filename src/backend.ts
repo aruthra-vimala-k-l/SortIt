@@ -87,7 +87,11 @@ const personaByName = (n?: string) => PERSONAS.find((p) => p.name === n);
 function runSims(b: Backend, r: Req) {
   if (!SIM_PHARMACIES) return;
   for (const p of PERSONAS) {
-    if (r.lat != null && kmBetween(r.lat, r.lng!, p.lat, p.lng) > MATCH_RADIUS_KM) continue; // too far to hear the broadcast
+    if (r.lat != null) { if (kmBetween(r.lat, r.lng!, p.lat, p.lng) > MATCH_RADIUS_KM) continue; } // too far to hear the broadcast
+    else { // typed address only (map unavailable): a pretend pharmacy answers only if the address names its city or area
+      const a = r.area.toLowerCase().replace(/[.\-]/g, ' ');
+      if (!a.includes(p.city.toLowerCase()) && !a.includes(p.area.toLowerCase().replace(/[.\-]/g, ' '))) continue;
+    }
     const d = decide(p, { id: r.id, hasRx: r.hasRx, items: r.items });
     if (d.action === 'offer') setTimeout(() => { void b.makeOffer(r.id, p.name, d.holdMin); }, d.delayMs);
     else if (d.action === 'reject_rx') setTimeout(() => { void b.rejectRx(r.id, p.name); }, d.delayMs);
