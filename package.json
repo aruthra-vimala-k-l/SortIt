@@ -39,9 +39,9 @@
     "export:customer": "EXPO_PUBLIC_VARIANT=customer expo export --platform web --output-dir dist/customer",
     "export:pharmacy": "EXPO_PUBLIC_VARIANT=pharmacy expo export --platform web --output-dir dist/pharmacy",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.functions.json",
-    "test:db": "node tests/db/run.mjs",
+    "test:db": "node tests/db/run.mjs && node tests/db/round4.mjs",
     "test:functions": "node tests/functions/run.mjs",
-    "test:sim": "node tests/sim/run.mjs",
+    "test:sim": "node tests/sim/run.mjs && node tests/sim/round4.mjs",
     "test": "npm run typecheck && npm run test:db && npm run test:functions && npm run test:sim"
   },
   "private": true

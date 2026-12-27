@@ -6,6 +6,7 @@ python3 tests/e2e/spa.py /tmp/dist 8101 &          # serves the SPA with route f
 node tests/e2e/rx-order.js                          # prescription order: gating, consent, accept, pay, collect
 node tests/e2e/otc-delivery.js                      # OTC order with delivery
 node tests/e2e/edge-cases.js                        # Rx reject, back-to-cancel, duplicate custom names
+node tests/e2e/duplicates.js                        # same medicine twice, double tap, second tab
 ```
 Needs `playwright` installed. Each script opens a customer page and a pharmacy page in one browser context (they sync through the local backend), prints PASS/FAIL lines and exits non-zero on any failure or page error.
 
