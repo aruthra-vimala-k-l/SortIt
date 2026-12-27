@@ -365,7 +365,7 @@ await t('R3: chat cannot be flooded', async () => {
 });
 await t('R3: payment links are limited per order', async () => {
   await heldReq('reqSpam', CUST_A, PH_NEAR, 'pickup');
-  for (let i = 0; i < 5; i++) await sys('select mediship_payment_record($1,$2,$3,1500)', ['reqSpam', 'razorpay', 'spam' + i]);
+  for (let i = 0; i < 5; i++) assert.equal((await sys("select mediship_payment_quote('reqSpam',$1) q", [CUST_A])).rows[0].q.ok, true);
   assert.equal((await sys("select mediship_payment_quote('reqSpam',$1) q", [CUST_A])).rows[0].q.reason, 'too_many_attempts');
 });
 await t('R3: a pharmacy loses the Rx photo once the order is over', async () => {

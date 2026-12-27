@@ -131,6 +131,7 @@ $$;
 
 -- ---------------------------------------------------------------------------------------------
 -- 3, 4, 7. Payments
+alter table mediship_requests add column if not exists pay_quotes int not null default 0;
 create or replace function mediship_payment_quote(p_request_id text, p_user uuid) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare r mediship_requests; amt int;
@@ -138,10 +139,12 @@ begin
   select * into r from mediship_requests where id = p_request_id and customer_ref = p_user::text;
   if r.id is null then return jsonb_build_object('ok', false, 'reason', 'not_found'); end if;
   if r.status <> 'held' or r.pay_by_at is null or now() > r.pay_by_at then return jsonb_build_object('ok', false, 'reason', 'not_payable'); end if;
-  if (select count(*) from mediship_payments where request_id = r.id) >= 5 then return jsonb_build_object('ok', false, 'reason', 'too_many_attempts'); end if;
   if r.fulfilment = 'delivery' and not exists (select 1 from mediship_delivery_details where request_id = r.id) then
     return jsonb_build_object('ok', false, 'reason', 'delivery_details_missing');
   end if;
+  -- reserve the attempt atomically before any link is issued (concurrent callers cannot all pass a read-only count)
+  update mediship_requests set pay_quotes = pay_quotes + 1 where id = r.id and pay_quotes < 5;
+  if not found then return jsonb_build_object('ok', false, 'reason', 'too_many_attempts'); end if;
   amt := (mediship_num('platform_fee_inr', 15) + r.delivery_fee) * 100;
   return jsonb_build_object('ok', true, 'amount_paise', amt, 'pay_by_at', r.pay_by_at, 'pharmacy', r.pharmacy);
 end $$;
